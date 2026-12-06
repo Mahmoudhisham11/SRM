@@ -2,7 +2,7 @@
 // Bump CACHE_VERSION when this file's caching rules change: the old cache is
 // deleted on activate. App code needs no bump — pages are network-first and
 // /_next/static files have content-hashed names.
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 const CACHE_NAME = `srm-voice-v${CACHE_VERSION}`;
 
 const PRECACHE_ASSETS = [

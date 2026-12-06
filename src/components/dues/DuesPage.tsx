@@ -12,6 +12,7 @@ import { downloadBlob } from "@/lib/export/exportRows";
 import { DuesFormatError, cellNumber, statusReportFileName } from "@/lib/dues/statusReport";
 import { AnalysisFormatError, ANALYSIS_SHEETS, type Analysis, type AnalysisConfig } from "@/lib/dues/analysis";
 import { useDuesConfig, type SharedProblem } from "@/hooks/useDuesConfig";
+import { DuesTabs } from "./DuesTabs";
 
 const fmtMoney = (n: number) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -117,6 +118,7 @@ export function DuesPage() {
     <div className="flex flex-col gap-5">
       <TopBar title={t("nav.dues")} />
       <DesktopHeader title={t("dues.title")} />
+      <DuesTabs />
       <p className="max-w-2xl text-sm text-ink-2">{t("dues.intro")}</p>
 
       <ListsCard config={config} source={source} demo={demo} problem={problem} learning={learning} onLearn={() => learnInput.current?.click()} onChange={updateConfig} />
