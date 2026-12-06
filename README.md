@@ -21,7 +21,7 @@ Built for back-filling a year of notebook entries quickly, then for day-to-day l
 | **Review** | Each saved case shows as an editable card. Tap a field to fix it by keyboard, or tap its mic to re-dictate just that field. The original audio is kept so you can replay it. |
 | **Reports** | One table of all cases with search, sorting and filters (vendor, date range, status, keyword). Summary tiles, cases per month and per vendor, and average resolution time. |
 | **Accounts** | Sign in with just a **name and a password**. Everyone works on the **same shared data**; there are no roles or approvals. |
-| **Dues** | Upload the ERP sheet «DM AP Order To Pay» and download the **Supplier Invoices Status Report** (original + Final + Breakdown). |
+| **Dues** | Upload the ERP sheet «DM AP Order To Pay» and download the **Supplier Invoices Analysis** and **Status Report**; a second tab builds the **Payment Scenarios** (Worst / Medium / Best) from any of the team's files. |
 | **Manager report** | This week / this month / last month / custom range. Shows totals plus a table grouped by vendor. **Export to Excel** (grouped by vendor, with a Vendor column). |
 | **Export** | **Excel** in the SRM_Issues_Log format (`Case | Task By | Start Date | End Date | Comments`, `DD-MMM-YYYY`, Arial 10, optional **Vendor** column), plus **CSV**. |
 | **Experience** | Greeting with her name, today's count, and a «دفتر 2025» notebook ring (one dot per month), day streak and next milestone. The mic's aura follows her voice level, the chip for a recognised command flashes, and on save a check draws itself with a sparkle burst while the case drops into the session list. Milestones get a petal burst. Swipe a history row to close it today or delete it (with Undo). The phone vibrates on save and on field changes. Everything respects "reduce motion". |
@@ -221,6 +221,48 @@ DEBIT notes and vendors on the *left-out* list go to no sheet. The layout follow
 Checked against the hand-made 14-11-2026 workbook: the generated file matches it cell for cell in all six sheets, in the same order. The only difference is the row-1 SUBTOTAL of Masader, which the hand-made file saved while a filter was on. The 06-11-2026 workbook has the same rows in every sheet, but sorted the older way.
 
 The **Status Report** (original + Final + Breakdown) is one more button on the same page. Final holds the invoices still to be paid: Check Status empty, blank or `UNDER_SIGNATURE`, Applied Amount 0, and Due Date ≤ the report date. Breakdown sums Invoice Amount by Org › Invoice Type › Check Status across due-date years and months. Both files are processed in the browser and never uploaded.
+
+### Dues › Payment scenarios
+
+The second tab of **المستحقات** (**سيناريوهات الدفع**, `/dues/scenarios`) gives back the **Supplier Payment Scenarios** workbook, laid out like the team's model. You can upload any of these files:
+
+- the scenarios model itself;
+- a monthly payment file with a **Payment** column (Cash / CashHold / Facility / MV1.1 / Standalone-… / PDC);
+- a Supplier Invoices Analysis (its **Filtered** sheet);
+- the raw ERP export (split first with the Analysis lists).
+
+The workbook has two sheets:
+
+| Sheet | What's in it |
+|---|---|
+| **Dues YTD<DD_MM_YYYY>** | every open invoice due up to the chosen date, with its amount in one of **Standalone · MV1.1 · Facility · Cash**, and three formula columns |
+| **Summary** | totals by Material for each payment column and scenario (`SUMIFS` on the first sheet) |
+
+The three formula columns are:
+
+- **Scenario 1 – Worst:** Under_Signature and MV1.1 not paid.
+- **Scenario 2 – Medium:** Under_Signature not paid.
+- **Scenario 3 – Best:** everything paid.
+
+Each formula reads its row, so moving an amount to another column in Excel updates the scenarios.
+
+**Which rows go in:** Check Status empty or `UNDER_SIGNATURE`, not DEBIT, a non-zero amount, and Due Date on or before the chosen date (default: the end of next month). Rows marked Paid in a payment file are left out.
+
+**Which column a row goes to:**
+
+1. The file's own column or Payment label.
+2. Otherwise, the project's column. Every project sits in one column.
+3. Otherwise, Cash. New projects are listed after each run with one-tap buttons to place them.
+
+**Material** comes from the file, then from the learned list, then from the app's vendors.
+
+**Learning:** the project → column and vendor → Material lists are learned from the model or a payment file (**«ارفع الـ Model»**). They are shared through Firestore (`srmVoiceLog/shared/settings/paymentScenarios`), never stored in the code. The file is rebuilt by itself when a list or the date changes.
+
+**Checked against the real files:**
+
+- The model reproduces itself: 0 differences across 1,629 invoices.
+- The ERP export and its Analysis give identical rows.
+- After LibreOffice recalculates them, every formula matches its stored value.
 
 ### Settings
 

@@ -8,6 +8,7 @@ import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestE
 import { collection, deleteDoc, doc, getDoc, getDocs, setDoc, updateDoc, type Firestore } from "firebase/firestore";
 import { ref, uploadBytes, getBytes } from "firebase/storage";
 import { toStored } from "../src/lib/dues/configStore";
+import { scenarioToStored } from "../src/lib/dues/scenarios";
 
 let env: RulesTestEnvironment;
 
@@ -77,6 +78,11 @@ describe("shared data", () => {
     await assertSucceeds(setDoc(doc(as("ann"), `${S}/settings/duesAnalysis`), lists));
     await assertSucceeds(getDoc(doc(as("bob"), `${S}/settings/duesAnalysis`)));
     await assertFails(getDoc(doc(anon(), `${S}/settings/duesAnalysis`)));
+    // The Payment Scenarios lists (project names hold «.», «/», «&»).
+    const scenarios = scenarioToStored({ version: 1, projects: { "Site-Beta- PKG 1,2": "Standalone", "Site-Alpha Phase 1.1": "MV1.1", "": "Cash" }, materials: { "9001": "Sand" } });
+    await assertSucceeds(setDoc(doc(as("ann"), `${S}/settings/paymentScenarios`), { ...scenarios, updatedAt: now }));
+    await assertSucceeds(getDoc(doc(as("bob"), `${S}/settings/paymentScenarios`)));
+    await assertFails(setDoc(doc(anon(), `${S}/settings/paymentScenarios`), scenarios));
   });
   it("nothing else in the app's folder is writable", async () => {
     await assertFails(setDoc(doc(as("ann"), `${S}/users/ann`), { name: "Ann" }));
