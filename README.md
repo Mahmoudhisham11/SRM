@@ -235,17 +235,17 @@ The workbook has three sheets:
 
 | Sheet | What's in it |
 |---|---|
-| **Filtered** | every open invoice due up to the chosen date: Amount Remaining, the amount in one of **Standalone · Cash · MV1.1 · Facility**, the three scenario columns, and **Payment** |
+| **Filtered** | every open invoice due up to the chosen date: Amount Remaining, the amount in one of **Standalone · Cash · MV1.1 · Facility**, the three scenario columns (each with its total above it), and **Payment** |
 | **PDC <Mon>-<Mon><YYYY>** | deferred cheques (Term Name says *deferred/deffered*) due in the 3 months after the chosen date |
 | **In_Safe** | invoices whose cheque is in the safe (Check Status `IN_SAFE`), with the cheque columns from the ERP |
 
-Under each scenario, **Filtered** shows the vendor's name when that scenario pays it:
+Each scenario column holds what that scenario pays on the row, and its total sits above it (row 1):
 
-- **Scenario 1 – Worst:** not Under_Signature and not MV1.1.
-- **Scenario 2 – Medium:** not Under_Signature.
-- **Scenario 3 – Best:** every vendor.
+- **Scenario 1 – Worst:** Under_Signature and MV1.1 not paid.
+- **Scenario 2 – Medium:** Under_Signature not paid.
+- **Scenario 3 – Best:** everything paid.
 
-These are formulas: changing a Check Status or moving an amount to MV1.1 in Excel updates the names. Row 1 holds `SUBTOTAL`s, so filtering a scenario's names shows what it pays.
+These are formulas: changing a Check Status or moving an amount to MV1.1 in Excel updates them. Row 1 holds `SUBTOTAL`s, so the totals follow the filter.
 
 **Which rows go in:** not DEBIT; Check Status empty or `UNDER_SIGNATURE` with Due Date on or before the chosen date (default: the end of next month) → Filtered, or a deferred cheque due in the 3 months after → PDC; Check Status `IN_SAFE` → In_Safe. Rows marked Paid in a payment file, and other Check Statuses (e.g. DELIVERED), are left out.
 
