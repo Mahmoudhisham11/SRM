@@ -294,11 +294,15 @@ describe("the workbook", () => {
     const wb = await open(out.blob);
     expect(wb.worksheets.map((w) => w.name)).toEqual(["Filtered", "PDC Feb-Apr2027", "In_Safe"]);
     const ws = wb.getWorksheet("Filtered")!;
-    expect(sheetRows(ws)[1]).toEqual(FILTERED_HEADERS.map((h) => h ?? undefined));
+    const heads = sheetRows(ws)[1];
+    expect(heads.slice(0, 17)).toEqual(FILTERED_HEADERS.slice(0, 17).map((h) => h ?? undefined));
+    expect(heads.slice(20)).toEqual(FILTERED_HEADERS.slice(20).map((h) => h ?? undefined));
+    // Each scenario's header says what it pays.
+    expect(String(heads[17])).toMatch(/^Scenario 1\nWorst/);
+    expect(String(heads[18])).toMatch(/^Sceario 2\nMedium/);
+    expect(String(heads[19])).toMatch(/^Scenario 3\nBest/);
     expect(ws.views[0]).toMatchObject({ state: "frozen", xSplit: 11, ySplit: 2, topLeftCell: "L3", zoomScale: 90 });
     expect(ws.autoFilter).toBeTruthy();
-    expect(String(ws.getCell("R1").value)).toMatch(/^Worst/);
-    expect(String(ws.getCell("T1").value)).toMatch(/^Best/);
 
     // Sorted by due date: B (Nov 1), C, D, A.
     expect([3, 4, 5, 6].map((r) => ws.getCell(`G${r}`).value)).toEqual(["B", "C", "D", "A"]);
@@ -316,14 +320,19 @@ describe("the workbook", () => {
     expect((ws.getCell("J3").value as Date).toISOString().slice(0, 10)).toBe("2026-11-01");
     expect(ws.getCell("J3").numFmt).toBe("d-mmm-yy");
 
-    // The vendor's name under each scenario that pays it.
-    const names = (r: number) => ["R", "S", "T"].map((c) => f(ws, `${c}${r}`).result);
-    expect(names(3)).toEqual(["", "", "Vendor Two"]); // under signature
-    expect(names(4)).toEqual(["", "Vendor Three", "Vendor Three"]); // MV1.1
-    expect(names(5)).toEqual(["Vendor Four", "Vendor Four", "Vendor Four"]);
-    expect(f(ws, "R3").formula).toBe('IF(OR(D3="",P3="UNDER_SIGNATURE",N3<>0),"",D3)');
-    expect(f(ws, "S3").formula).toBe('IF(OR(D3="",P3="UNDER_SIGNATURE"),"",D3)');
-    expect(f(ws, "T3").formula).toBe('IF(D3="","",D3)');
+    // What each scenario pays on the row.
+    const pays = (r: number) => ["R", "S", "T"].map((c) => f(ws, `${c}${r}`).result || 0);
+    expect(pays(3)).toEqual([0, 0, 40]); // under signature
+    expect(pays(4)).toEqual([0, 25.5, 25.5]); // MV1.1
+    expect(pays(5)).toEqual([7, 7, 7]);
+    expect(f(ws, "R3").formula).toBe('IF(P3="UNDER_SIGNATURE",0,SUM(L3,M3,O3))');
+    expect(f(ws, "S3").formula).toBe('IF(P3="UNDER_SIGNATURE",0,SUM(L3:O3))');
+    expect(f(ws, "T3").formula).toBe("SUM(L3:O3)");
+
+    // Each scenario's total above it.
+    expect(f(ws, "R1")).toEqual({ formula: "SUBTOTAL(9,R3:R6)", result: 107 });
+    expect(f(ws, "S1").result).toBe(132.5);
+    expect(f(ws, "T1").result).toBe(172.5);
 
     // Totals on row 1 follow the filter.
     expect(f(ws, "K1")).toEqual({ formula: "SUBTOTAL(9,K3:K6)", result: 172.5 });

@@ -3,8 +3,8 @@
  *
  * Output, like the team's «Supplier_Payment_Scenarios_Dues_report»:
  *   «Filtered» — every open invoice due up to a cutoff date, its amount in one
- *     of four payment columns (Standalone · Cash · MV1.1 · Facility), and under
- *     each scenario the name of the vendor when that scenario pays it:
+ *     of four payment columns (Standalone · Cash · MV1.1 · Facility), and what
+ *     each scenario pays (its total above it):
  *       Scenario 1 — Worst:  Under_Signature and MV1.1 will not be paid
  *       Scenario 2 — Medium: Under_Signature will not be paid, MV1.1 will be paid
  *       Scenario 3 — Best:   Under_Signature and MV1.1 will be paid
@@ -326,7 +326,7 @@ export const worst = (r: ScenarioRow) => (r.underSignature ? 0 : round2(rowTotal
 export const medium = (r: ScenarioRow) => (r.underSignature ? 0 : rowTotal(r));
 /** Scenario 3 (best): everything. */
 export const best = (r: ScenarioRow) => rowTotal(r);
-/** Is the vendor paid in this scenario? (1 = Worst, 2 = Medium, 3 = Best) — the names on the sheet. */
+/** Is the vendor paid in this scenario? (1 = Worst, 2 = Medium, 3 = Best) */
 export const paidIn = (r: ScenarioRow, scenario: 1 | 2 | 3) =>
   scenario === 3 ? true : scenario === 2 ? !r.underSignature : !r.underSignature && !hasMV(r);
 
