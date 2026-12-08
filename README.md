@@ -224,29 +224,30 @@ The **Status Report** (original + Final + Breakdown) is one more button on the s
 
 ### Dues › Payment scenarios
 
-The second tab of **المستحقات** (**سيناريوهات الدفع**, `/dues/scenarios`) gives back the **Supplier Payment Scenarios** workbook, laid out like the team's model. You can upload any of these files:
+The second tab of **المستحقات** (**سيناريوهات الدفع**, `/dues/scenarios`) gives back the **Supplier_Payment_Scenarios_Dues_report_<DD_MM_YYYY>** workbook, laid out like the team's report. You can upload any of these files:
 
-- the scenarios model itself;
+- the scenarios model, or a report this tab made before;
 - a monthly payment file with a **Payment** column (Cash / CashHold / Facility / MV1.1 / Standalone-… / PDC);
 - a Supplier Invoices Analysis (its **Filtered** sheet);
 - the raw ERP export (split first with the Analysis lists).
 
-The workbook has two sheets:
+The workbook has three sheets:
 
 | Sheet | What's in it |
 |---|---|
-| **Dues YTD<DD_MM_YYYY>** | every open invoice due up to the chosen date, with its amount in one of **Standalone · MV1.1 · Facility · Cash**, and three formula columns |
-| **Summary** | totals by Material for each payment column and scenario (`SUMIFS` on the first sheet) |
+| **Filtered** | every open invoice due up to the chosen date: Amount Remaining, the amount in one of **Standalone · Cash · MV1.1 · Facility**, the three scenario columns, and **Payment** |
+| **PDC <Mon>-<Mon><YYYY>** | deferred cheques (Term Name says *deferred/deffered*) due in the 3 months after the chosen date |
+| **In_Safe** | invoices whose cheque is in the safe (Check Status `IN_SAFE`), with the cheque columns from the ERP |
 
-The three formula columns are:
+Under each scenario, **Filtered** shows the vendor's name when that scenario pays it:
 
-- **Scenario 1 – Worst:** Under_Signature and MV1.1 not paid.
-- **Scenario 2 – Medium:** Under_Signature not paid.
-- **Scenario 3 – Best:** everything paid.
+- **Scenario 1 – Worst:** not Under_Signature and not MV1.1.
+- **Scenario 2 – Medium:** not Under_Signature.
+- **Scenario 3 – Best:** every vendor.
 
-Each formula reads its row, so moving an amount to another column in Excel updates the scenarios.
+These are formulas: changing a Check Status or moving an amount to MV1.1 in Excel updates the names. Row 1 holds `SUBTOTAL`s, so filtering a scenario's names shows what it pays.
 
-**Which rows go in:** Check Status empty or `UNDER_SIGNATURE`, not DEBIT, a non-zero amount, and Due Date on or before the chosen date (default: the end of next month). Rows marked Paid in a payment file are left out.
+**Which rows go in:** not DEBIT; Check Status empty or `UNDER_SIGNATURE` with Due Date on or before the chosen date (default: the end of next month) → Filtered, or a deferred cheque due in the 3 months after → PDC; Check Status `IN_SAFE` → In_Safe. Rows marked Paid in a payment file, and other Check Statuses (e.g. DELIVERED), are left out.
 
 **Which column a row goes to:**
 
@@ -261,6 +262,7 @@ Each formula reads its row, so moving an amount to another column in Excel updat
 **Checked against the real files:**
 
 - The model reproduces itself: 0 differences across 1,629 invoices.
+- The team's own Dues report reproduces itself: 0 differences on Filtered (1,614 rows), PDC (9) and In_Safe (54), with the same Amount Remaining total.
 - The ERP export and its Analysis give identical rows.
 - After LibreOffice recalculates them, every formula matches its stored value.
 

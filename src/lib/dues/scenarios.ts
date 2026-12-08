@@ -1,13 +1,15 @@
 /**
  * Supplier Payment Scenarios (DMC, Curve).
  *
- * Output, like the hand-made «Supplier_Payment_Scenarios_Model»: one sheet
- * «Dues YTD<DD_MM_YYYY>» with every open invoice due up to a cutoff date, its
- * amount in one of four payment columns (Standalone · MV1.1 · Facility · Cash)
- * and three scenarios:
- *   Scenario 1 — Worst:  Under_Signature and MV1.1 will not be paid
- *   Scenario 2 — Medium: Under_Signature will not be paid, MV1.1 will be paid
- *   Scenario 3 — Best:   Under_Signature and MV1.1 will be paid
+ * Output, like the team's «Supplier_Payment_Scenarios_Dues_report»:
+ *   «Filtered» — every open invoice due up to a cutoff date, its amount in one
+ *     of four payment columns (Standalone · Cash · MV1.1 · Facility), and under
+ *     each scenario the name of the vendor when that scenario pays it:
+ *       Scenario 1 — Worst:  Under_Signature and MV1.1 will not be paid
+ *       Scenario 2 — Medium: Under_Signature will not be paid, MV1.1 will be paid
+ *       Scenario 3 — Best:   Under_Signature and MV1.1 will be paid
+ *   «PDC <Mon>-<Mon><YYYY>» — deferred cheques due in the 3 months after the cutoff.
+ *   «In_Safe» — invoices whose cheque is written and waiting (Check Status IN_SAFE).
  *
  * Input: any of the team's workbooks —
  *   • the scenarios model itself (amounts already in the four columns),
@@ -18,7 +20,8 @@
  *     first, then its Filtered rows are used).
  *
  * A row is kept when its Check Status is empty or UNDER_SIGNATURE, it isn't a
- * DEBIT, it has an amount, and it's due on or before the cutoff. The payment
+ * DEBIT, it has an amount, and it's due on or before the cutoff (or, for a
+ * deferred cheque, in the PDC window); IN_SAFE rows go to In_Safe. The payment
  * column comes from the file when it says so, otherwise from the project
  * (each project belongs to one column — learned from the team's files), and
  * Cash for a project nobody has placed yet. Material comes from the file, the
@@ -99,16 +102,28 @@ export function defaultCutoff(todayIso: string): string {
   return last.toISOString().slice(0, 10);
 }
 
-/** «Dues YTD31_01_2027» */
-export function scenarioSheetName(cutoff: string): string {
-  const [y, m, d] = cutoff.split("-");
-  return `Dues YTD${d}_${m}_${y}`;
+/** Last day of the 3rd month after the cutoff's (31-01-2027 → 30-04-2027): the end of the PDC window. */
+export function pdcEnd(cutoff: string): string {
+  const [y, m] = cutoff.split("-").map(Number); // m is 1-based
+  return new Date(Date.UTC(y, m + 3, 0)).toISOString().slice(0, 10);
 }
 
-/** «Supplier_Payment_Scenarios_31_01_2027.xlsx» */
-export function scenarioFileName(cutoff: string): string {
-  const [y, m, d] = cutoff.split("-");
-  return `Supplier_Payment_Scenarios_${d}_${m}_${y}.xlsx`;
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** «PDC Feb-Apr2027» (or «PDC Dec2026-Feb2027» across a new year): the day after the cutoff to pdcEnd. */
+export function pdcSheetName(cutoff: string): string {
+  const start = new Date(`${cutoff}T00:00:00.000Z`);
+  start.setUTCDate(start.getUTCDate() + 1);
+  const [ey, em] = pdcEnd(cutoff).split("-").map(Number);
+  const sy = start.getUTCFullYear();
+  const sm = MON[start.getUTCMonth()];
+  return sy === ey ? `PDC ${sm}-${MON[em - 1]}${ey}` : `PDC ${sm}${sy}-${MON[em - 1]}${ey}`;
+}
+
+/** «Supplier_Payment_Scenarios_Dues_report_06_12_2026.xlsx» (the day it's made). */
+export function scenarioFileName(reportDate: string): string {
+  const [y, m, d] = reportDate.split("-");
+  return `Supplier_Payment_Scenarios_Dues_report_${d}_${m}_${y}.xlsx`;
 }
 
 // ---------------------------------------------------------------------------
@@ -140,8 +155,20 @@ const ALIASES: Record<string, string[]> = {
   description: ["Description"],
   statusDate: ["Check Status Date"],
   docSeq: ["Doc Sequence Value"],
+  siteCode: ["Vendor Site Code"],
+  lastApproval: ["Last Approval Date"],
+  receivingDate: ["Payment Receiving Date"],
+  checkDocSeq: ["Check Doc Seq"],
+  checkDate: ["Check Date"],
+  checkAmount: ["Check Amount"],
+  lookup: ["Status Lookup Code"],
+  userName: ["User Name"],
+  glDate: ["Gl Date"],
 };
 type Field = keyof typeof ALIASES;
+/** Columns only the In_Safe sheet shows. */
+const SAFE_FIELDS = ["siteCode", "lastApproval", "amount", "applied", "receivingDate", "checkDocSeq", "checkDate", "checkAmount", "lookup", "userName", "glDate"] as const;
+export type SafeField = (typeof SAFE_FIELDS)[number];
 
 const BUCKET_HEADERS: Record<Bucket, string[]> = {
   Standalone: ["standalone"],
@@ -221,7 +248,8 @@ export function pickInputSheet(sheets: InputSheet[]): Picked {
     candidates.push({ sheet, cols, kind, size });
   }
   const order: Kind[] = ["model", "payment", "analysis", "erp", "list"];
-  candidates.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || b.size - a.size);
+  // A PDC / In_Safe sheet is read alongside the main one, never instead of it.
+  candidates.sort((a, b) => Number(isSideSheet(a.sheet.name)) - Number(isSideSheet(b.sheet.name)) || order.indexOf(a.kind) - order.indexOf(b.kind) || b.size - a.size);
   if (!candidates.length) throw new ScenarioFormatError(["Vendor Number", "Invoice Num", "Due Date"]);
   return candidates[0];
 }
@@ -243,25 +271,38 @@ export interface ScenarioRow {
   term: Cell;
   /** ISO due date, "" when missing. */
   due: string;
+  /** "" · "UNDER_SIGNATURE" · "IN_SAFE" */
+  status: string;
   underSignature: boolean;
   /** Amount per payment column (normally just one). */
   amounts: Partial<Record<Bucket, number>>;
+  /** The payment column the row is in (the biggest one when it's split). */
+  payment: Bucket;
   /** Where the payment column came from. */
   bucketFrom: "file" | "project" | "default";
   description: Cell;
   statusDate: Cell;
   docSeq: Cell;
+  /** The cheque columns (shown on the In_Safe sheet; empty when the file doesn't have them). */
+  safe: Record<SafeField, Cell>;
 }
 
 export type InputKind = Kind;
 
 export interface ScenarioResult {
+  /** Open invoices due up to the cutoff (the «Filtered» sheet with the scenarios). */
   rows: ScenarioRow[];
+  /** Deferred cheques due in the 3 months after the cutoff (the «PDC …» sheet). */
+  pdc: ScenarioRow[];
+  /** Cheques written and waiting in the safe (Check Status IN_SAFE). */
+  inSafe: ScenarioRow[];
   cutoff: string;
+  /** Last day of the PDC window. */
+  pdcEnd: string;
   kind: InputKind;
   sheetName: string;
-  /** Rows of the input that aren't in the output, and why. */
-  skipped: { paid: number; later: number; zero: number; debit: number; notFiltered: number };
+  /** Rows of the input that aren't in any sheet, and why. */
+  skipped: { paid: number; later: number; debit: number; notFiltered: number };
   /** Projects not on the list yet (their rows went to Cash). */
   newProjects: Array<{ project: string; rows: number; amount: number }>;
   /** Rows with no Material from the file, the list or the vendors. */
@@ -278,89 +319,93 @@ export interface ScenarioOptions {
 }
 
 export const rowTotal = (r: ScenarioRow) => round2(BUCKETS.reduce((s, b) => s + (r.amounts[b] ?? 0), 0));
+const hasMV = (r: ScenarioRow) => (r.amounts["MV1.1"] ?? 0) !== 0;
 /** Scenario 1 (worst): nothing under signature, nothing from MV1.1. */
 export const worst = (r: ScenarioRow) => (r.underSignature ? 0 : round2(rowTotal(r) - (r.amounts["MV1.1"] ?? 0)));
 /** Scenario 2 (medium): nothing under signature. */
 export const medium = (r: ScenarioRow) => (r.underSignature ? 0 : rowTotal(r));
 /** Scenario 3 (best): everything. */
 export const best = (r: ScenarioRow) => rowTotal(r);
+/** Is the vendor paid in this scenario? (1 = Worst, 2 = Medium, 3 = Best) — the names on the sheet. */
+export const paidIn = (r: ScenarioRow, scenario: 1 | 2 | 3) =>
+  scenario === 3 ? true : scenario === 2 ? !r.underSignature : !r.underSignature && !hasMV(r);
+
+/** «100% by deffered cheque 90 Days», «… deferred cheque …» */
+export const isDeferredCheque = (term: string) => /def+er+ed/i.test(term);
 
 const byDue = (a: ScenarioRow, b: ScenarioRow) => (a.due === b.due ? a.index - b.index : !a.due ? 1 : !b.due ? -1 : a.due < b.due ? -1 : 1);
 
 const vendorKey = (v: Cell) => text(v).trim().replace(/\.0+$/, "");
 
+/** The model, the payment file or the Analysis' «Filtered» sheet comes with these; they're read too. */
+const isSideSheet = (name: string) => /^pdc\b|^in[ _-]?safe$/i.test(name.trim());
+
 export function buildScenarios(sheets: InputSheet[], opts: ScenarioOptions): ScenarioResult {
   const picked = pickInputSheet(sheets);
   const { cutoff, config } = opts;
+  const lastPdc = pdcEnd(cutoff);
   const projectBuckets = new Map(Object.entries(config.projects).map(([p, b]) => [projectKey(p), b]));
-  const skipped = { paid: 0, later: 0, zero: 0, debit: 0, notFiltered: 0 };
-
-  // The rows to read: for the raw ERP export, only what the Analysis puts in Filtered.
-  const rows = picked.sheet.rows;
-  let cols = picked.cols;
-  let indices: number[] = [];
-  if (picked.kind === "erp") {
-    if (!opts.analysisConfig) throw new NeedAnalysisListsError();
-    const analysis = buildAnalysis(rows, opts.analysisConfig);
-    indices = analysis.sheets.Filtered.map((r) => r.index);
-    skipped.notFiltered = analysis.totalRows - indices.length;
-    cols = { headerRow: analysis.cols.headerRow, index: new Map([...analysis.cols.index]) };
-  } else {
-    for (let r = cols.headerRow + 1; r < rows.length; r++) indices.push(r);
-  }
-
-  const at = (cells: Cell[], field: Field): Cell => {
-    const i = col(cols, field);
-    return i === undefined ? null : cells[i];
-  };
-  const buckets = picked.kind === "model" ? bucketCols(cols) : null;
-
-  const out: ScenarioRow[] = [];
+  const skipped = { paid: 0, later: 0, debit: 0, notFiltered: 0 };
+  const dues: ScenarioRow[] = [];
+  const pdc: ScenarioRow[] = [];
+  const inSafe: ScenarioRow[] = [];
   const fresh = new Map<string, { project: string; rows: number; amount: number }>();
+  const seen = new Set<string>();
   let noMaterial = 0;
+  let order = 0;
 
-  for (const r of indices) {
-    const cells = rows[r] ?? [];
-    if (!cells.some((c) => text(c).trim() !== "")) continue;
-    const vendorName = text(at(cells, "vendorName"));
-    const invoice = at(cells, "invoice");
-    const docSeq = at(cells, "docSeq");
-    // Subtotal lines («… Total», «Grand Total») and hand-written sums under the list.
-    if (!text(invoice).trim() && !text(docSeq).trim() && /\btotal$/i.test(clean(vendorName || text(at(cells, "org"))))) continue;
-    if (![invoice, docSeq, at(cells, "vendor"), at(cells, "vendorName"), at(cells, "project")].some((c) => text(c).trim() !== "")) continue;
+  const take = (rows: Cell[][], cols: Cols, indices: number[], buckets: Record<Bucket, number> | null) => {
+    const at = (cells: Cell[], field: Field): Cell => {
+      const i = col(cols, field);
+      return i === undefined ? null : cells[i];
+    };
+    for (const r of indices) {
+      const cells = rows[r] ?? [];
+      if (!cells.some((c) => text(c).trim() !== "")) continue;
+      const vendorName = text(at(cells, "vendorName"));
+      const invoice = at(cells, "invoice");
+      const docSeq = at(cells, "docSeq");
+      // Subtotal lines («… Total», «Grand Total») and hand-written sums under the list.
+      if (!text(invoice).trim() && !text(docSeq).trim() && /\btotal$/i.test(clean(vendorName || text(at(cells, "org"))))) continue;
+      if (![invoice, docSeq, at(cells, "vendor"), at(cells, "vendorName"), at(cells, "project")].some((c) => text(c).trim() !== "")) continue;
 
-    const type = text(at(cells, "type")).trim().toUpperCase();
-    if (type === "DEBIT") {
-      skipped.debit++;
-      continue;
-    }
-    const status = text(at(cells, "status")).trim().toUpperCase();
-    const underSignature = status === "UNDER_SIGNATURE";
-    if (!(status === "" || status === "0" || underSignature)) {
-      skipped.paid++;
-      continue;
-    }
-
-    // Amount and payment column.
-    const amounts: Partial<Record<Bucket, number>> = {};
-    let bucketFrom: ScenarioRow["bucketFrom"] = "file";
-    const project = clean(text(at(cells, "project")));
-    if (buckets) {
-      for (const b of BUCKETS) {
-        const v = round2(num(cells[buckets[b]]));
-        if (v) amounts[b] = v;
+      const type = text(at(cells, "type")).trim().toUpperCase();
+      if (type === "DEBIT") {
+        skipped.debit++;
+        continue;
       }
-    } else {
-      const invoiceAmount = at(cells, "amount");
-      const amount =
-        text(invoiceAmount).trim() !== ""
-          ? round2(num(invoiceAmount) - num(at(cells, "applied")))
-          : round2(num(at(cells, "remaining")));
-      if (amount) {
-        const label = bucketFromLabel(text(at(cells, "payment")));
+      const rawStatus = text(at(cells, "status")).trim().toUpperCase();
+      const status = rawStatus === "0" ? "" : rawStatus;
+      const underSignature = status === "UNDER_SIGNATURE";
+      const safe = status === "IN_SAFE";
+      if (!(status === "" || underSignature || safe)) {
+        skipped.paid++;
+        continue;
+      }
+
+      // Amount and payment column.
+      const amounts: Partial<Record<Bucket, number>> = {};
+      let bucketFrom: ScenarioRow["bucketFrom"] = "file";
+      const project = clean(text(at(cells, "project")));
+      if (buckets) {
+        for (const b of BUCKETS) {
+          const v = round2(num(cells[buckets[b]]));
+          if (v) amounts[b] = v;
+        }
+      }
+      if (!Object.keys(amounts).length) {
+        const invoiceAmount = at(cells, "amount");
+        const amount =
+          text(invoiceAmount).trim() !== ""
+            ? round2(num(invoiceAmount) - num(at(cells, "applied")))
+            : round2(num(at(cells, "remaining")));
+        let label = bucketFromLabel(text(at(cells, "payment")));
         if (label === "paid") {
-          skipped.paid++;
-          continue;
+          if (!safe) {
+            skipped.paid++;
+            continue;
+          }
+          label = null;
         }
         let bucket: Bucket;
         if (label) bucket = label;
@@ -373,54 +418,92 @@ export function buildScenarios(sheets: InputSheet[], opts: ScenarioOptions): Sce
         }
         amounts[bucket] = amount;
       }
-    }
-    const total = round2(BUCKETS.reduce((s, b) => s + (amounts[b] ?? 0), 0));
-    if (!total && !Object.keys(amounts).length) {
-      skipped.zero++;
-      continue;
-    }
+      // A zero amount (e.g. a closed advance) stays, like in the team's report.
+      const total = round2(BUCKETS.reduce((s, b) => s + (amounts[b] ?? 0), 0));
 
-    const due = cellISODate(at(cells, "due")) ?? "";
-    if (due && due > cutoff) {
-      skipped.later++;
-      continue;
+      const due = cellISODate(at(cells, "due")) ?? "";
+      const term = at(cells, "term");
+      let list: ScenarioRow[];
+      if (safe) list = inSafe;
+      else if (!due || due <= cutoff) list = dues;
+      else if (due <= lastPdc && isDeferredCheque(text(term))) list = pdc;
+      else {
+        skipped.later++;
+        continue;
+      }
+
+      // The same invoice on two sheets of the file (e.g. the model and its PDC sheet) counts once.
+      const vendor = vendorKey(at(cells, "vendor"));
+      const key = [text(docSeq).trim(), text(invoice).trim(), vendor, total].join("|");
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      if (bucketFrom === "default") {
+        const e = fresh.get(projectKey(project)) ?? { project, rows: 0, amount: 0 };
+        e.rows++;
+        e.amount = round2(e.amount + total);
+        fresh.set(projectKey(project), e);
+      }
+
+      // The file's own spelling is kept as is (the team filters on it).
+      const fileMaterial = text(at(cells, "material"));
+      const material = (clean(fileMaterial) ? fileMaterial : "") || config.materials[vendor] || opts.vendorMaterials?.[vendor] || "";
+      if (!clean(material)) noMaterial++;
+      const payment = BUCKETS.reduce((a, b) => (Math.abs(amounts[b] ?? 0) > Math.abs(amounts[a] ?? 0) ? b : a), BUCKETS.find((b) => amounts[b] !== undefined) ?? "Cash");
+
+      list.push({
+        index: order++,
+        org: shortOrg(at(cells, "org")),
+        project,
+        vendor,
+        vendorName,
+        material,
+        type,
+        invoice,
+        po: at(cells, "po"),
+        term,
+        due,
+        status,
+        underSignature,
+        amounts,
+        payment,
+        bucketFrom,
+        description: at(cells, "description"),
+        statusDate: at(cells, "statusDate"),
+        docSeq,
+        safe: Object.fromEntries(SAFE_FIELDS.map((f) => [f, at(cells, f)])) as Record<SafeField, Cell>,
+      });
     }
+  };
 
-    if (bucketFrom === "default") {
-      const e = fresh.get(projectKey(project)) ?? { project, rows: 0, amount: 0 };
-      e.rows++;
-      e.amount = round2(e.amount + total);
-      fresh.set(projectKey(project), e);
+  // The rows to read: for the raw ERP export, only what the Analysis puts in Filtered.
+  const rows = picked.sheet.rows;
+  if (picked.kind === "erp") {
+    if (!opts.analysisConfig) throw new NeedAnalysisListsError();
+    const analysis = buildAnalysis(rows, opts.analysisConfig);
+    const indices = analysis.sheets.Filtered.map((r) => r.index);
+    skipped.notFiltered = analysis.totalRows - indices.length;
+    take(rows, { headerRow: analysis.cols.headerRow, index: new Map([...analysis.cols.index]) }, indices, null);
+  } else {
+    const all = (n: number, from: number) => Array.from({ length: Math.max(n - from, 0) }, (_, i) => from + i);
+    take(rows, picked.cols, all(rows.length, picked.cols.headerRow + 1), picked.kind === "model" ? bucketCols(picked.cols) : null);
+    // Its PDC / In_Safe sheets (e.g. this app's own file uploaded again).
+    for (const sheet of sheets) {
+      if (sheet === picked.sheet || !isSideSheet(sheet.name)) continue;
+      const cols = findCols(sheet.rows);
+      if (cols) take(sheet.rows, cols, all(sheet.rows.length, cols.headerRow + 1), bucketCols(cols));
     }
-
-    const vendor = vendorKey(at(cells, "vendor"));
-    const material = clean(text(at(cells, "material"))) || config.materials[vendor] || opts.vendorMaterials?.[vendor] || "";
-    if (!material) noMaterial++;
-
-    out.push({
-      index: r,
-      org: shortOrg(at(cells, "org")),
-      project,
-      vendor,
-      vendorName,
-      material: clean(material),
-      type,
-      invoice,
-      po: at(cells, "po"),
-      term: at(cells, "term"),
-      due,
-      underSignature,
-      amounts,
-      bucketFrom,
-      description: at(cells, "description"),
-      statusDate: at(cells, "statusDate"),
-      docSeq,
-    });
   }
-  out.sort(byDue);
+
+  dues.sort(byDue);
+  pdc.sort(byDue);
+  inSafe.sort(byDue);
   return {
-    rows: out,
+    rows: dues,
+    pdc,
+    inSafe,
     cutoff,
+    pdcEnd: lastPdc,
     kind: picked.kind,
     sheetName: picked.sheet.name,
     skipped,
