@@ -8,19 +8,23 @@ import {
   bucketFromLabel,
   buildScenarios,
   defaultCutoff,
+  isDeferredCheque,
   learnScenarioConfig,
   medium,
+  paidIn,
+  pdcEnd,
+  pdcSheetName,
   pickInputSheet,
   scenarioFileName,
   scenarioFromStored,
-  scenarioSheetName,
   scenarioToStored,
   worst,
   type InputSheet,
   type ScenarioConfig,
+  type ScenarioRow,
 } from "../scenarios";
 import { EMPTY_CONFIG } from "../analysis";
-import { generateScenarios, HEADERS } from "../scenariosXlsx";
+import { FILTERED_HEADERS, IN_SAFE_HEADERS, PDC_HEADERS, generateScenarios } from "../scenariosXlsx";
 import { sheetRows } from "../statusReportXlsx";
 
 const d = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
@@ -43,9 +47,9 @@ const mrow = (o: { org?: string; project?: string; vendor?: number; name?: strin
 function paySheet(name: string, rows: unknown[][]): InputSheet {
   return { name, rows: [[null, null, "=SUBTOTAL"], PAY_HEAD, ...rows] };
 }
-const prow = (o: { doc?: number | null; project?: string; vendor?: number | null; name?: string; material?: string | null; type?: string; inv?: string | null; due: string; amount: number; applied?: number; payment?: string | null; status?: unknown }) => [
+const prow = (o: { doc?: number | null; project?: string; vendor?: number | null; name?: string; material?: string | null; type?: string; inv?: string | null; term?: string; due: string; amount: number; applied?: number; payment?: string | null; status?: unknown }) => [
   o.doc === undefined ? 1 : o.doc, "Curve", o.project ?? "P-A", o.vendor === undefined ? 200 : o.vendor, o.name ?? "Vendor B", o.material === undefined ? "Cement" : o.material, o.type ?? "STANDARD", "Supplier",
-  o.inv === undefined ? "I-1" : o.inv, "9", "Immediate", d(o.due), o.amount, o.applied ?? 0, { formula: "M3-N3" }, o.payment === undefined ? "Cash" : o.payment, "desc", o.status === undefined ? 0 : o.status,
+  o.inv === undefined ? "I-1" : o.inv, "9", o.term ?? "Immediate", d(o.due), o.amount, o.applied ?? 0, { formula: "M3-N3" }, o.payment === undefined ? "Cash" : o.payment, "desc", o.status === undefined ? 0 : o.status,
 ];
 
 describe("helpers", () => {
@@ -71,18 +75,32 @@ describe("helpers", () => {
     expect(defaultCutoff("2028-01-10")).toBe("2028-02-29");
     expect(defaultCutoff("2026-11-24")).toBe("2026-12-31");
   });
-  it("names the sheet and the file after the cutoff", () => {
-    expect(scenarioSheetName("2027-01-31")).toBe("Dues YTD31_01_2027");
-    expect(scenarioFileName("2027-01-31")).toBe("Supplier_Payment_Scenarios_31_01_2027.xlsx");
+  it("names the file after the day it's made, and the PDC sheet after its 3 months", () => {
+    expect(scenarioFileName("2026-12-06")).toBe("Supplier_Payment_Scenarios_Dues_report_06_12_2026.xlsx");
+    expect(pdcEnd("2027-01-31")).toBe("2027-04-30");
+    expect(pdcEnd("2026-11-30")).toBe("2027-02-28");
+    expect(pdcSheetName("2027-01-31")).toBe("PDC Feb-Apr2027");
+    expect(pdcSheetName("2026-11-30")).toBe("PDC Dec2026-Feb2027");
+    expect(pdcSheetName("2027-01-15")).toBe("PDC Jan-Apr2027");
+  });
+  it("knows a deferred cheque (both spellings)", () => {
+    expect(isDeferredCheque("100% by deffered cheque 90 Days")).toBe(true);
+    expect(isDeferredCheque("35% Adv LG, 65% deferred cheque 90 days")).toBe(true);
+    expect(isDeferredCheque("100% 60 Days Upon Material and Invoice Receipt")).toBe(false);
   });
   it("scenarios: worst drops Under_Signature and MV1.1, medium drops Under_Signature, best keeps all", () => {
-    const base = { index: 0, org: "DMC", project: "", vendor: "", vendorName: "", material: "", type: "STANDARD", invoice: "", po: "", term: "", due: "", bucketFrom: "file" as const, description: "", statusDate: null, docSeq: 1 };
-    const cash = { ...base, underSignature: false, amounts: { Cash: 100 } };
-    const mv = { ...base, underSignature: false, amounts: { "MV1.1": 50 } };
-    const us = { ...base, underSignature: true, amounts: { Facility: 30 } };
+    const safe = {} as ScenarioRow["safe"];
+    const base = { index: 0, org: "DMC", project: "", vendor: "", vendorName: "", material: "", type: "STANDARD", invoice: "", po: "", term: "", due: "", bucketFrom: "file" as const, description: "", statusDate: null, docSeq: 1, safe };
+    const cash: ScenarioRow = { ...base, status: "", underSignature: false, amounts: { Cash: 100 }, payment: "Cash" };
+    const mv: ScenarioRow = { ...base, status: "", underSignature: false, amounts: { "MV1.1": 50 }, payment: "MV1.1" };
+    const us: ScenarioRow = { ...base, status: "UNDER_SIGNATURE", underSignature: true, amounts: { Facility: 30 }, payment: "Facility" };
     expect([worst(cash), medium(cash), best(cash)]).toEqual([100, 100, 100]);
     expect([worst(mv), medium(mv), best(mv)]).toEqual([0, 50, 50]);
     expect([worst(us), medium(us), best(us)]).toEqual([0, 0, 30]);
+    // Whose name goes under each scenario.
+    expect(([1, 2, 3] as const).map((n) => paidIn(cash, n))).toEqual([true, true, true]);
+    expect(([1, 2, 3] as const).map((n) => paidIn(mv, n))).toEqual([false, true, true]);
+    expect(([1, 2, 3] as const).map((n) => paidIn(us, n))).toEqual([false, false, true]);
   });
 });
 
@@ -128,7 +146,7 @@ describe("building the scenarios", () => {
     expect(res.newProjects).toEqual([]);
   });
 
-  it("filters a payment file: open status, not DEBIT, has an amount, due by the cutoff", () => {
+  it("sorts a payment file: open → Filtered, deferred cheques due soon → PDC, IN_SAFE → In_Safe", () => {
     const res = buildScenarios(
       [paySheet("Dues", [
         prow({ doc: 1, inv: "keep", due: "2026-10-01", amount: 100, payment: "CashHold" }),
@@ -138,6 +156,8 @@ describe("building the scenarios", () => {
         prow({ doc: 5, inv: "na", due: "2026-10-04", amount: 5, status: { error: "#N/A" } }),
         prow({ doc: 6, inv: "debit", due: "2026-10-04", amount: -5, type: "DEBIT" }),
         prow({ doc: 7, inv: "later", due: "2027-02-01", amount: 9 }),
+        prow({ doc: 12, inv: "pdc", due: "2027-04-30", amount: 12, term: "100% by deffered cheque 90 Days", payment: "Facility" }),
+        prow({ doc: 13, inv: "pdc-too-late", due: "2027-05-01", amount: 13, term: "100% by deferred cheque 150 Days" }),
         prow({ doc: 8, inv: "zero", due: "2026-10-04", amount: 9, applied: 9 }),
         prow({ doc: 9, inv: "paid", due: "2026-10-04", amount: 9, payment: "Paid" }),
         prow({ doc: 10, inv: "partly", due: "2026-10-05", amount: 100, applied: 40, payment: "Standalone-CBD" }),
@@ -149,9 +169,14 @@ describe("building the scenarios", () => {
       { cutoff: CUT, config: EMPTY_SCENARIO_CONFIG, analysisConfig: null },
     );
     expect(res.kind).toBe("payment");
-    expect(res.rows.map((r) => r.invoice)).toEqual(["keep", "us", "na", "partly", "mv"]);
-    expect(res.rows.map((r) => r.amounts)).toEqual([{ Cash: 100 }, { Facility: 50 }, { Cash: 5 }, { Standalone: 60 }, { "MV1.1": 8 }]);
-    expect(res.skipped).toEqual({ paid: 3, later: 1, zero: 1, debit: 1, notFiltered: 0 });
+    // A zero amount stays (like the team's report).
+    expect(res.rows.map((r) => r.invoice)).toEqual(["keep", "us", "na", "zero", "partly", "mv"]);
+    expect(res.rows.map((r) => r.amounts)).toEqual([{ Cash: 100 }, { Facility: 50 }, { Cash: 5 }, { Cash: 0 }, { Standalone: 60 }, { "MV1.1": 8 }]);
+    expect(res.rows.map((r) => r.payment)).toEqual(["Cash", "Facility", "Cash", "Cash", "Standalone", "MV1.1"]);
+    expect(res.pdc.map((r) => [r.invoice, r.amounts])).toEqual([["pdc", { Facility: 12 }]]);
+    expect(res.pdcEnd).toBe("2027-04-30");
+    expect(res.inSafe.map((r) => [r.invoice, r.status, r.amounts])).toEqual([["safe", "IN_SAFE", { Cash: 70 }]]);
+    expect(res.skipped).toEqual({ paid: 2, later: 2, debit: 1, notFiltered: 0 });
   });
 
   it("puts rows by project when the file doesn't say, and Cash for new projects", () => {
@@ -184,7 +209,7 @@ describe("building the scenarios", () => {
       config: { version: 1, projects: {}, materials: { "200": "Other" } },
       analysisConfig: null,
     });
-    expect(res.rows[0].material).toBe("Mechanical");
+    expect(res.rows[0].material).toBe("  Mechanical ");
   });
 });
 
@@ -241,63 +266,90 @@ describe("the workbook", () => {
     return (await wb.xlsx.writeBuffer()) as ArrayBuffer;
   }
 
-  it("is laid out like the model, with live scenario formulas and a Summary", async () => {
-    const data = await xlsx([
+  const pay = () =>
+    xlsx([
       paySheet("Dues", [
-        prow({ doc: 100000001, inv: "A", vendor: 9001, material: "Concrete", due: "2026-12-01", amount: 100, payment: "Cash" }),
-        prow({ doc: 100000002, inv: "B", vendor: 9002, material: "Concrete", due: "2026-11-01", amount: 40, payment: "MV1.1", status: "UNDER_SIGNATURE" }),
-        prow({ doc: 100000003, inv: "C", vendor: 9003, material: "Steel*", due: "2026-11-15", amount: 25.5, payment: "MV1.1" }),
-        prow({ doc: 100000004, inv: "D", vendor: 9004, material: null, due: "2026-11-20", amount: 7, payment: "Standalone-CBD" }),
+        prow({ doc: 100000001, inv: "A", vendor: 9001, name: "Vendor One", material: "Concrete", due: "2026-12-01", amount: 100, payment: "Cash" }),
+        prow({ doc: 100000002, inv: "B", vendor: 9002, name: "Vendor Two", material: "Concrete", due: "2026-11-01", amount: 40, payment: "MV1.1", status: "UNDER_SIGNATURE" }),
+        prow({ doc: 100000003, inv: "C", vendor: 9003, name: "Vendor Three", material: "Steel", due: "2026-11-15", amount: 25.5, payment: "MV1.1" }),
+        prow({ doc: 100000004, inv: "D", vendor: 9004, name: "Vendor Four", material: null, due: "2026-11-20", amount: 7, payment: "Standalone-CBD" }),
+        prow({ doc: 100000005, inv: "E", vendor: 9005, name: "Vendor Five", due: "2027-03-01", amount: 300, term: "100% by deffered cheque 90 Days", payment: "Facility" }),
+        prow({ doc: 100000006, inv: "F", vendor: 9006, name: "Vendor Six", due: "2026-10-01", amount: 90, applied: 10, payment: "Cash", status: "IN_SAFE" }),
       ]),
     ]);
-    const out = await generateScenarios(data, { cutoff: CUT, config: EMPTY_SCENARIO_CONFIG, analysisConfig: null });
+
+  async function open(blob: Blob) {
     const wb = new ExcelJS.Workbook();
-    await wb.xlsx.load(await out.blob.arrayBuffer());
-    expect(wb.worksheets.map((w) => w.name)).toEqual(["Dues YTD31_01_2027", "Summary"]);
-    const ws = wb.worksheets[0];
-    expect(sheetRows(ws)[2]).toEqual([...HEADERS]);
-    expect(ws.views[0]).toMatchObject({ state: "frozen", xSplit: 4, ySplit: 3, zoomScale: 90 });
+    await wb.xlsx.load(await blob.arrayBuffer());
+    return wb;
+  }
+  // (exceljs reads a cached 0 or "" back as no result; the file does hold them.)
+  const f = (ws: ExcelJS.Worksheet, a: string) => {
+    const v = ws.getCell(a).value as { formula: string; result?: unknown };
+    return { formula: v.formula, result: v.result ?? "" };
+  };
+
+  it("has the report's three sheets, laid out like it", async () => {
+    const out = await generateScenarios(await pay(), { cutoff: CUT, config: EMPTY_SCENARIO_CONFIG, analysisConfig: null });
+    const wb = await open(out.blob);
+    expect(wb.worksheets.map((w) => w.name)).toEqual(["Filtered", "PDC Feb-Apr2027", "In_Safe"]);
+    const ws = wb.getWorksheet("Filtered")!;
+    expect(sheetRows(ws)[1]).toEqual(FILTERED_HEADERS.map((h) => h ?? undefined));
+    expect(ws.views[0]).toMatchObject({ state: "frozen", xSplit: 11, ySplit: 2, topLeftCell: "L3", zoomScale: 90 });
     expect(ws.autoFilter).toBeTruthy();
+    expect(String(ws.getCell("R1").value)).toMatch(/^Worst/);
+    expect(String(ws.getCell("T1").value)).toMatch(/^Best/);
 
     // Sorted by due date: B (Nov 1), C, D, A.
-    expect([4, 5, 6, 7].map((r) => ws.getCell(`G${r}`).value)).toEqual(["B", "C", "D", "A"]);
-    expect(ws.getCell("C4").value).toBe(9002);
-    expect(ws.getCell("U4").value).toBe(100000002);
-    expect(ws.getCell("K4").value).toBe("UNDER_SIGNATURE");
-    expect(ws.getCell("M4").value).toBe(40);
-    expect(ws.getCell("L6").value).toBe(7);
-    expect(ws.getCell("O7").value).toBe(100);
-    expect((ws.getCell("J4").value as Date).toISOString().slice(0, 10)).toBe("2026-11-01");
-    expect(ws.getCell("J4").numFmt).toBe("d-mmm-yy");
-    expect(ws.getCell("O7").numFmt.replace(/\\/g, "")).toBe("#,##0.00_ ;[Red]-#,##0.00 ");
+    expect([3, 4, 5, 6].map((r) => ws.getCell(`G${r}`).value)).toEqual(["B", "C", "D", "A"]);
+    expect(ws.getCell("C3").value).toBe(9002);
+    expect(ws.getCell("Y3").value).toBe(100000002);
+    expect(ws.getCell("P3").value).toBe("UNDER_SIGNATURE");
+    expect(ws.getCell("K3").value).toBe(40);
+    // The payment column shows Amount Remaining, the others 0; Payment says which.
+    expect(f(ws, "N3")).toEqual({ formula: "K3", result: 40 });
+    expect(ws.getCell("L3").value).toBe(0);
+    expect(ws.getCell("V3").value).toBe("MV1.1");
+    expect(f(ws, "L5")).toEqual({ formula: "K5", result: 7 });
+    expect(ws.getCell("V5").value).toBe("Standalone");
+    expect(f(ws, "M6")).toEqual({ formula: "K6", result: 100 });
+    expect((ws.getCell("J3").value as Date).toISOString().slice(0, 10)).toBe("2026-11-01");
+    expect(ws.getCell("J3").numFmt).toBe("d-mmm-yy");
 
-    // (exceljs reads a cached 0 back as no result; the file does hold <v>0</v>.)
-    const f = (a: string) => {
-      const v = ws.getCell(a).value as { formula: string; result?: number };
-      return { formula: v.formula, result: v.result ?? 0 };
-    };
-    expect(f("P4")).toEqual({ formula: 'IF(K4="UNDER_SIGNATURE",0,SUM(L4,N4,O4))', result: 0 });
-    expect(f("Q5")).toEqual({ formula: 'IF(K5="UNDER_SIGNATURE",0,SUM(L5:O5))', result: 25.5 });
-    expect(f("R4")).toEqual({ formula: "SUM(L4:O4)", result: 40 });
-    expect(f("M2")).toEqual({ formula: "SUBTOTAL(9,M4:M7)", result: 65.5 });
-    expect(f("P1").result).toBe(107);
-    expect(f("Q1").result).toBe(132.5);
-    expect(f("R1").result).toBe(172.5);
-    expect(String(ws.getCell("P2").value)).toMatch(/^Worst/);
+    // The vendor's name under each scenario that pays it.
+    const names = (r: number) => ["R", "S", "T"].map((c) => f(ws, `${c}${r}`).result);
+    expect(names(3)).toEqual(["", "", "Vendor Two"]); // under signature
+    expect(names(4)).toEqual(["", "Vendor Three", "Vendor Three"]); // MV1.1
+    expect(names(5)).toEqual(["Vendor Four", "Vendor Four", "Vendor Four"]);
+    expect(f(ws, "R3").formula).toBe('IF(OR(D3="",P3="UNDER_SIGNATURE",N3<>0),"",D3)');
+    expect(f(ws, "S3").formula).toBe('IF(OR(D3="",P3="UNDER_SIGNATURE"),"",D3)');
+    expect(f(ws, "T3").formula).toBe('IF(D3="","",D3)');
 
-    const sum = wb.getWorksheet("Summary")!;
-    const rows = sheetRows(sum);
-    expect(rows[3].slice(0, 9)).toEqual(["Material", "Standalone", "MV1.1", "Facility", "Cash", "Total", "Scenario 1 (Worst)", "Scenario 2 (Medium)", "Scenario 3 (Best)"]);
-    expect(rows[4][0]).toBe("Concrete");
-    const concreteCash = sum.getCell("E5").value as { formula: string; result: number };
-    expect(concreteCash.formula).toBe(`SUMIFS('Dues YTD31_01_2027'!$O$4:$O$7,'Dues YTD31_01_2027'!$E$4:$E$7,"=Concrete")`);
-    expect(concreteCash.result).toBe(100);
-    // Wildcards are escaped; a blank Material matches empty cells.
-    expect((sum.getCell("C6").value as { formula: string }).formula).toContain('"=Steel~*"');
-    expect(rows[6][0]).toBe("(blank)");
-    expect((sum.getCell("B7").value as { formula: string; result: number })).toMatchObject({ result: 7 });
-    expect((sum.getCell("B7").value as { formula: string }).formula).toContain(',"")');
-    expect((sum.getCell("F8").value as { result: number }).result).toBe(172.5);
-    expect(sum.getCell("A8").value).toBe("Grand Total");
+    // Totals on row 1 follow the filter.
+    expect(f(ws, "K1")).toEqual({ formula: "SUBTOTAL(9,K3:K6)", result: 172.5 });
+    expect(f(ws, "N1").result).toBe(65.5);
+
+    const pdc = wb.getWorksheet("PDC Feb-Apr2027")!;
+    expect(sheetRows(pdc)[1]).toEqual(PDC_HEADERS.map((h) => h ?? undefined));
+    expect(sheetRows(pdc)[2].slice(0, 16)).toEqual(["Curve", "P-A", "Facility", 9005, "Vendor Five", "Cement", "STANDARD", "E", "9", "100% by deffered cheque 90 Days", expect.any(Date), 300, undefined, undefined, undefined, 300]);
+    expect(f(pdc, "L1").result).toBe(300);
+
+    const safe = wb.getWorksheet("In_Safe")!;
+    expect(sheetRows(safe)[1]).toEqual([...IN_SAFE_HEADERS]);
+    const row = sheetRows(safe)[2];
+    expect([row[2], row[4], row[13], row[14], row[15], row[17]]).toEqual(["Cash", "Vendor Six", 90, 10, 80, "IN_SAFE"]);
+    expect(safe.views[0]).toMatchObject({ state: "frozen", xSplit: 6, ySplit: 2, topLeftCell: "G3" });
+  });
+
+  it("reads its own file back the same (with the PDC and In_Safe sheets)", async () => {
+    const opts = { cutoff: CUT, config: EMPTY_SCENARIO_CONFIG, analysisConfig: null };
+    const first = await generateScenarios(await pay(), opts);
+    const again = await generateScenarios(await first.blob.arrayBuffer(), opts);
+    expect(again.result.kind).toBe("model");
+    expect(again.result.sheetName).toBe("Filtered");
+    const view = (r: (typeof first.result.rows)[number]) => [r.invoice, r.amounts, r.status, r.vendorName];
+    expect(again.result.rows.map(view)).toEqual(first.result.rows.map(view));
+    expect(again.result.pdc.map(view)).toEqual(first.result.pdc.map(view));
+    expect(again.result.inSafe.map(view)).toEqual(first.result.inSafe.map(view));
   });
 });

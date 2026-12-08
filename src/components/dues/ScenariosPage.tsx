@@ -13,7 +13,7 @@ import { useVendors } from "@/hooks/useCollections";
 import { useDuesConfig } from "@/hooks/useDuesConfig";
 import { useScenarioConfig } from "@/hooks/useScenarioConfig";
 import type { SharedProblem } from "@/hooks/useSharedSettings";
-import { BUCKETS, NeedAnalysisListsError, ScenarioFormatError, best, defaultCutoff, medium, projectKey, scenarioFileName, scenarioFromStored, scenarioToStored, worst, type Bucket, type ScenarioConfig, type ScenarioResult } from "@/lib/dues/scenarios";
+import { BUCKETS, NeedAnalysisListsError, ScenarioFormatError, best, defaultCutoff, medium, paidIn, pdcSheetName, projectKey, scenarioFileName, scenarioFromStored, scenarioToStored, worst, type Bucket, type ScenarioConfig, type ScenarioResult } from "@/lib/dues/scenarios";
 import { fromStored, toStored } from "@/lib/dues/configStore";
 import { DuesTabs } from "./DuesTabs";
 
@@ -166,7 +166,7 @@ export function ScenariosPage() {
 
       {stage.kind === "error" && <Notice>{stage.message}</Notice>}
       {stage.kind === "done" && (
-        <Result result={stage.result} config={cfg} onDownload={() => downloadBlob(stage.blob, scenarioFileName(stage.result.cutoff))} onChange={save} />
+        <Result result={stage.result} config={cfg} onDownload={() => downloadBlob(stage.blob, scenarioFileName(todayISO()))} onChange={save} />
       )}
     </div>
   );
@@ -318,7 +318,10 @@ function Result({ result, config, onDownload, onChange }: { result: ScenarioResu
       m += medium(r);
       b += best(r);
     }
-    return { by, scenarios: [w, m, b] };
+    // How many vendors each scenario pays (the names on the sheet).
+    const vendors = ([1, 2, 3] as const).map((n) => new Set(result.rows.filter((r) => paidIn(r, n)).map((r) => r.vendor || r.vendorName.trim())).size);
+    const sumOf = (rows: ScenarioResult["rows"]) => rows.reduce((s, r) => s + best(r), 0);
+    return { by, scenarios: [w, m, b], vendors, pdc: sumOf(result.pdc), inSafe: sumOf(result.inSafe) };
   }, [result]);
   const place = (project: string, bucket: Bucket) => {
     // Keep one spelling per project.
@@ -326,7 +329,7 @@ function Result({ result, config, onDownload, onChange }: { result: ScenarioResu
     onChange({ ...config, projects: { ...config.projects, [existing]: bucket } });
   };
   const s = result.skipped;
-  const skippedTotal = s.paid + s.later + s.zero + s.debit;
+  const skippedTotal = s.paid + s.later + s.debit;
 
   return (
     <motion.section initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="flex flex-col gap-4">
@@ -358,13 +361,19 @@ function Result({ result, config, onDownload, onChange }: { result: ScenarioResu
             <p className={`truncate text-xl font-bold tabular-nums ${i === 2 ? "text-berry" : ""}`} dir="ltr" style={{ textAlign: "start" }}>
               {fmtMoney(totals.scenarios[i])}
             </p>
+            <p className="text-xs text-ink-3">{t("scen.vendors", { n: totals.vendors[i].toLocaleString("en-US") })}</p>
           </div>
         ))}
       </div>
       <p className="text-xs text-ink-3">
         {t("scen.rowsSummary", { n: result.rows.length.toLocaleString("en-US"), date: formatDMY(result.cutoff) })}
-        {skippedTotal > 0 && ` · ${t("scen.skipped", { paid: s.paid, later: s.later, zero: s.zero + s.debit })}`}
+        {skippedTotal > 0 && ` · ${t("scen.skipped", { paid: s.paid, later: s.later, debit: s.debit })}`}
         {result.noMaterial > 0 && ` · ${t("scen.noMaterial", { n: result.noMaterial })}`}
+      </p>
+      <p className="text-xs text-ink-3">
+        <span dir="ltr">{pdcSheetName(result.cutoff)}</span>: {t("scen.pdcSummary", { n: result.pdc.length.toLocaleString("en-US"), amount: fmtMoney(totals.pdc) })}
+        {" · "}
+        <span dir="ltr">In_Safe</span>: {t("scen.inSafeSummary", { n: result.inSafe.length.toLocaleString("en-US"), amount: fmtMoney(totals.inSafe) })}
       </p>
 
       {result.newProjects.length > 0 && (

@@ -1,28 +1,24 @@
 /**
  * Writes the Supplier Payment Scenarios workbook (see scenarios.ts) with exceljs,
- * laid out like the hand-made model:
- *   «Dues YTD<DD_MM_YYYY>» — row 2: SUBTOTALs of the four payment columns and the
- *   scenario titles; row 3: headers (pink, scenarios shaded); data from row 4;
- *   panes frozen after column D / row 3, zoom 90 %, AutoFilter, Segoe UI 10,
- *   amounts «#,##0.00_ ;[Red]\-#,##0.00\ », dates «d-mmm-yy», red tab.
- *   Scenario columns are formulas, so moving an amount between columns (or
- *   changing a Check Status) updates them in Excel.
- *   «Summary» — totals by Material for each payment column and scenario
- *   (SUMIFS on the first sheet, so they follow its edits too).
+ * laid out exactly like the team's «Supplier_Payment_Scenarios_Dues_report»:
+ *   «Filtered» — row 1: SUBTOTALs of Amount Remaining and the payment columns,
+ *     and the scenario descriptions; row 2: headers; data from row 3. Under each
+ *     scenario, the vendor's name when that scenario pays it (a formula, so
+ *     changing a Check Status or moving an amount to MV1.1 updates it in Excel).
+ *     Panes frozen at L3, AutoFilter, zoom 90 %, Segoe UI 10.
+ *   «PDC <Mon>-<Mon><YYYY>» — deferred cheques due after the cutoff.
+ *   «In_Safe» — invoices whose cheque is in the safe, with the cheque columns.
  */
 import type ExcelJS from "exceljs";
 import type { AnalysisConfig } from "./analysis";
 import type { Cell } from "./statusReport";
 import { sheetRows } from "./statusReportXlsx";
 import {
-  BUCKETS,
-  best,
   buildScenarios,
   learnScenarioConfig,
-  medium,
+  paidIn,
+  pdcSheetName,
   rowTotal,
-  scenarioSheetName,
-  worst,
   type Bucket,
   type InputSheet,
   type ScenarioConfig,
@@ -36,29 +32,48 @@ type Worksheet = ExcelJS.Worksheet;
 const FONT: Partial<ExcelJS.Font> = { name: "Segoe UI", size: 10 };
 const BOLD: Partial<ExcelJS.Font> = { ...FONT, bold: true };
 export const AMOUNT_FMT = "#,##0.00_ ;[Red]\\-#,##0.00\\ ";
+/** «Comma» style, as on the Filtered sheet. */
+export const ACCOUNTING_FMT = '_-* #,##0.00_-;\\-* #,##0.00_-;_-* "-"??_-;_-@_-';
 const DATE_FMT = "d-mmm-yy";
-const PINK: ExcelJS.Fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFC6C6" } };
-// The model's scenario shading: theme «Background 2» darker 10 %, «Accent 5» / «Accent 6» lighter 60 %.
-const SCENARIO_FILLS: ExcelJS.Fill[] = [
-  { type: "pattern", pattern: "solid", fgColor: { theme: 2, tint: -0.0999786370433668 } as unknown as ExcelJS.Color },
-  { type: "pattern", pattern: "solid", fgColor: { theme: 8, tint: 0.5999938962981048 } as unknown as ExcelJS.Color },
-  { type: "pattern", pattern: "solid", fgColor: { theme: 9, tint: 0.5999938962981048 } as unknown as ExcelJS.Color },
-];
 
-export const HEADERS = [
+const theme = (t: number, tint: number): ExcelJS.Fill => ({ type: "pattern", pattern: "solid", fgColor: { theme: t, tint } as unknown as ExcelJS.Color });
+const rgb = (argb: string): ExcelJS.Fill => ({ type: "pattern", pattern: "solid", fgColor: { argb } });
+
+/** The payment columns, in the report's order, and their colours. */
+export const OUT_BUCKETS: readonly Bucket[] = ["Standalone", "Cash", "MV1.1", "Facility"];
+const BUCKET_FILL: Record<Bucket, ExcelJS.Fill> = {
+  Standalone: theme(2, -0.0999786370433668),
+  Cash: theme(5, 0.5999938962981048),
+  "MV1.1": theme(8, 0.5999938962981048),
+  Facility: theme(9, 0.5999938962981048),
+};
+const SCENARIO_FILLS: ExcelJS.Fill[] = [theme(7, 0.3999450666829432), theme(3, 0.5999633777886288), rgb("FFFFCCFF")];
+const SEPARATOR = theme(8, -0.499984740745262);
+const STATUS_FILL = rgb("FFFFFFCC");
+
+export const FILTERED_HEADERS = [
   "Org Name", "Project Name", "Vendor Number", "Vendor Name", "Material", "Invoice Type", "Invoice Num", "Po Number",
-  "Term Name", "Due Date", "Check Status", "Standalone", "MV1.1", "Facility", "Cash", "Scenario 1", "Sceario 2",
-  "Scenario 3", "Description", "Check Status Date", "Doc Sequence Value",
+  "Term Name", "Due Date", "Amount Remaining", "Standalone", "Cash", "MV1.1", "Facility", "Check Status", null,
+  "Scenario 1", "Sceario 2", "Scenario 3", null, "Payment", "Description", "Check Status Date", "Doc Sequence Value",
+] as const;
+export const PDC_HEADERS = [
+  "Org Name", "Project Name", "Payment", "Vendor Number", "Vendor Name", "Material", "Invoice Type", "Invoice Num",
+  "Po Number", "Term Name", "Due Date", "Amount Remaining", "Standalone", "Cash", "MV1.1", "Facility", "Check Status",
+  null, "Description", "Check Status Date", "Doc Sequence Value",
+] as const;
+export const IN_SAFE_HEADERS = [
+  "Org Name", "Project Name", "Payment", "Vendor Number", "Vendor Name", "Material", "Invoice Type", "Vendor Site Code",
+  "Invoice Num", "Last Approval Date", "Po Number", "Term Name", "Due Date", "Invoice Amount", "Applied Amount",
+  "Amount Remaining", "Description", "Check Status", "Check Status Date", "Payment Receiving Date", "Check Doc Seq",
+  "Check Date", "Check Amount", "Status Lookup Code", "User Name", "Gl Date", "Doc Sequence Value",
 ] as const;
 export const SCENARIO_TITLES = [
   "Worst\n(Under_Signature & MV1.1 will not be paid)",
   "Medium\n(Under_Signature will not be paid& MV1.1 will be paid)",
   "Best\n(Under_Signature & MV1.1 will be paid)",
 ] as const;
-/** Column widths of the model (A…U). */
-const WIDTHS = [5.27, 11.82, 7.27, 17.91, 9.82, 9.09, 8.73, 8.73, 8.73, 12.36, 8.73, 16, 16, 16, 16, 16, 16, 16, 9.09, 12.45, 11.09];
-const BUCKET_COL: Record<Bucket, string> = { Standalone: "L", "MV1.1": "M", Facility: "N", Cash: "O" };
-const FIRST = 4; // first data row
+
+const FIRST = 3; // first data row on every sheet
 
 async function loadExcel(): Promise<typeof ExcelJS> {
   const mod = await import("exceljs");
@@ -79,11 +94,20 @@ function plain(v: Cell): ExcelJS.CellValue {
   return String(v);
 }
 
-/** Vendor and document numbers are numbers in the model. */
+/** Vendor and document numbers are numbers in the report. */
 function asNumber(v: Cell): ExcelJS.CellValue {
   const p = plain(v);
   if (typeof p === "string" && /^\d{1,15}$/.test(p.trim())) return Number(p.trim());
   return p;
+}
+
+/** A number cell («1,234.50» text too), or null when empty. */
+function amountOf(v: Cell): ExcelJS.CellValue {
+  const p = plain(v);
+  if (p == null || p === "") return null;
+  if (typeof p === "number") return p;
+  const n = Number(String(p).replace(/,/g, "").trim());
+  return Number.isFinite(n) ? n : p;
 }
 
 function isoToDate(iso: string): Date | null {
@@ -91,189 +115,251 @@ function isoToDate(iso: string): Date | null {
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100 || 0;
+const colName = (n: number) => (n <= 26 ? String.fromCharCode(64 + n) : String.fromCharCode(64 + Math.floor((n - 1) / 26)) + String.fromCharCode(65 + ((n - 1) % 26)));
 
-function writeDues(wb: ExcelJS.Workbook, res: ScenarioResult): { ws: Worksheet; last: number } {
-  const ws = wb.addWorksheet(scenarioSheetName(res.cutoff), { properties: { tabColor: { argb: "FFFF0000" } } });
-  ws.views = [{ state: "frozen", xSplit: 4, ySplit: 3, topLeftCell: "L4", zoomScale: 90, zoomScaleNormal: 90 } as ExcelJS.WorksheetView];
-  WIDTHS.forEach((w, i) => (ws.getColumn(i + 1).width = w));
-  const last = Math.max(FIRST - 1 + res.rows.length, FIRST);
-  const rows = res.rows;
+interface Layout {
+  headers: readonly (string | null)[];
+  widths: Record<string, number>;
+  /** Header alignment by column letter (default: centered, middle). */
+  headerAlign?: Record<string, Partial<ExcelJS.Alignment>>;
+  headerFill?: Record<string, ExcelJS.Fill>;
+  headerFont?: Record<string, Partial<ExcelJS.Font>>;
+  /** Number formats by column letter (header and data). */
+  formats: Record<string, string>;
+  /** Columns aligned right in the data (Arabic text). */
+  right: string[];
+  freeze?: { xSplit: number; topLeftCell: string };
+  /** Last column of the AutoFilter. */
+  filterTo: number;
+}
 
-  // Row 1: scenario totals. Row 2: payment-column totals and scenario titles.
-  const sums = {
-    L: r2(rows.reduce((s, r) => s + (r.amounts.Standalone ?? 0), 0)),
-    M: r2(rows.reduce((s, r) => s + (r.amounts["MV1.1"] ?? 0), 0)),
-    N: r2(rows.reduce((s, r) => s + (r.amounts.Facility ?? 0), 0)),
-    O: r2(rows.reduce((s, r) => s + (r.amounts.Cash ?? 0), 0)),
-    P: r2(rows.reduce((s, r) => s + worst(r), 0)),
-    Q: r2(rows.reduce((s, r) => s + medium(r), 0)),
-    R: r2(rows.reduce((s, r) => s + best(r), 0)),
-  };
-  for (const c of ["L", "M", "N", "O"] as const) {
-    const cell = ws.getCell(`${c}2`);
-    cell.value = { formula: `SUBTOTAL(9,${c}${FIRST}:${c}${last})`, result: sums[c] };
-    cell.font = BOLD;
-    cell.numFmt = AMOUNT_FMT;
-    cell.alignment = { horizontal: "center", vertical: "middle" };
-  }
-  (["P", "Q", "R"] as const).forEach((c, i) => {
-    const total = ws.getCell(`${c}1`);
-    total.value = { formula: `SUBTOTAL(9,${c}${FIRST}:${c}${last})`, result: sums[c] };
-    total.font = BOLD;
-    total.numFmt = AMOUNT_FMT;
-    total.alignment = { horizontal: "center", vertical: "middle" };
-    total.fill = SCENARIO_FILLS[i];
-    const title = ws.getCell(`${c}2`);
-    title.value = SCENARIO_TITLES[i];
-    title.font = FONT;
-    title.numFmt = AMOUNT_FMT;
-    title.alignment = { horizontal: "center", wrapText: true };
-    title.fill = SCENARIO_FILLS[i];
-  });
-  ws.getRow(2).height = 80;
-
-  // Row 3: headers.
-  const header = ws.getRow(3);
-  header.height = 16;
-  HEADERS.forEach((h, i) => {
+function sheet(wb: ExcelJS.Workbook, name: string, layout: Layout, count: number): { ws: Worksheet; last: number } {
+  const ws = wb.addWorksheet(name);
+  ws.views = [
+    (layout.freeze
+      ? { state: "frozen", xSplit: layout.freeze.xSplit, ySplit: 2, topLeftCell: layout.freeze.topLeftCell, zoomScale: 90, zoomScaleNormal: 90 }
+      : { state: "normal", zoomScale: 90, zoomScaleNormal: 90 }) as ExcelJS.WorksheetView,
+  ];
+  for (const [c, w] of Object.entries(layout.widths)) ws.getColumn(c).width = w;
+  const header = ws.getRow(2);
+  layout.headers.forEach((h, i) => {
+    const c = colName(i + 1);
     const cell = header.getCell(i + 1);
     cell.value = h;
-    cell.font = FONT;
-    cell.alignment = { horizontal: h === "Vendor Name" || h === "Description" ? "right" : "left", vertical: "middle" };
-    if (i < 15) cell.fill = PINK;
-    else if (i < 18) cell.fill = SCENARIO_FILLS[i - 15];
-    if (i >= 11 && i < 18) cell.numFmt = AMOUNT_FMT;
+    cell.font = layout.headerFont?.[c] ?? FONT;
+    cell.alignment = layout.headerAlign?.[c] ?? { horizontal: "center", vertical: "middle" };
+    if (layout.headerFill?.[c]) cell.fill = layout.headerFill[c];
+    if (layout.formats[c]) cell.numFmt = layout.formats[c];
   });
-
-  // Data.
-  rows.forEach((r, i) => writeRow(ws, FIRST + i, r));
-  ws.autoFilter = { from: { row: 3, column: 1 }, to: { row: Math.max(FIRST - 1 + rows.length, 3), column: HEADERS.length } };
+  const last = Math.max(FIRST - 1 + count, FIRST);
+  ws.autoFilter = { from: { row: 2, column: 1 }, to: { row: Math.max(FIRST - 1 + count, 2), column: layout.filterTo } };
   return { ws, last };
 }
 
-function writeRow(ws: Worksheet, n: number, r: ScenarioRow) {
+/** Write one data row: plain fonts, formats and alignment by column. */
+function put(ws: Worksheet, n: number, layout: Layout, values: ExcelJS.CellValue[], fills: Record<string, ExcelJS.Fill> = {}) {
   const row = ws.getRow(n);
-  const values: ExcelJS.CellValue[] = [
-    plain(r.org),
-    r.project || null,
-    r.vendor ? asNumber(r.vendor) : null,
-    r.vendorName.trim() ? r.vendorName : null,
-    r.material || null,
-    r.type || null,
-    plain(r.invoice),
-    plain(r.po),
-    plain(r.term),
-    isoToDate(r.due),
-    r.underSignature ? "UNDER_SIGNATURE" : null,
-    r.amounts.Standalone ?? null,
-    r.amounts["MV1.1"] ?? null,
-    r.amounts.Facility ?? null,
-    r.amounts.Cash ?? null,
-    { formula: `IF(K${n}="UNDER_SIGNATURE",0,SUM(L${n},N${n},O${n}))`, result: worst(r) },
-    { formula: `IF(K${n}="UNDER_SIGNATURE",0,SUM(L${n}:O${n}))`, result: medium(r) },
-    { formula: `SUM(L${n}:O${n})`, result: best(r) },
-    plain(r.description),
-    plain(r.statusDate),
-    asNumber(r.docSeq),
-  ];
   values.forEach((v, i) => {
+    const c = colName(i + 1);
     const cell = row.getCell(i + 1);
-    cell.value = v;
+    if (v !== undefined) cell.value = v;
     cell.font = FONT;
-    cell.alignment = { horizontal: i === 3 || i === 18 ? "right" : "left" };
-    if (i >= 11 && i < 18) cell.numFmt = AMOUNT_FMT;
-    if (i >= 15 && i < 18) cell.fill = SCENARIO_FILLS[i - 15];
-    if (i === 9 || i === 19) cell.numFmt = DATE_FMT;
+    cell.alignment = { horizontal: layout.right.includes(c) ? "right" : "left" };
+    if (layout.formats[c]) cell.numFmt = layout.formats[c];
+    if (fills[c]) cell.fill = fills[c];
   });
 }
 
-/** SUMIFS criteria matching `text` exactly (Excel wildcards escaped; blank → empty cells). */
-function criteria(text: string): string {
-  if (!text) return '""';
-  return `"=${text.replace(/[~*?]/g, "~$&").replace(/"/g, '""')}"`;
+/** A row-1 total: SUBTOTAL, so it follows the AutoFilter. */
+function total(ws: Worksheet, c: string, last: number, value: number, fmt: string, horizontal: "left" | "right") {
+  const cell = ws.getCell(`${c}1`);
+  cell.value = { formula: `SUBTOTAL(9,${c}${FIRST}:${c}${last})`, result: r2(value) };
+  cell.font = FONT;
+  cell.numFmt = fmt;
+  cell.alignment = { horizontal };
 }
 
-function writeSummary(wb: ExcelJS.Workbook, res: ScenarioResult, duesName: string, last: number) {
-  const ws = wb.addWorksheet("Summary");
-  ws.views = [{ state: "frozen", xSplit: 1, ySplit: 4, zoomScale: 90, zoomScaleNormal: 90 } as ExcelJS.WorksheetView];
-  const ref = `'${duesName.replace(/'/g, "''")}'`;
-  const range = (c: string) => `${ref}!$${c}$${FIRST}:$${c}$${last}`;
-  const [y, m, d] = res.cutoff.split("-");
+const sum = (rows: ScenarioRow[], pick: (r: ScenarioRow) => number) => r2(rows.reduce((s, r) => s + pick(r), 0));
+const nameOrNull = (r: ScenarioRow) => (r.vendorName.trim() ? r.vendorName : null);
 
-  ws.getCell("A1").value = "Supplier Payment Scenarios";
-  ws.getCell("A1").font = { ...BOLD, size: 12 };
-  ws.getCell("A2").value = `Dues up to ${d}-${m}-${y} · ${res.rows.length} invoices`;
-  ws.getCell("A2").font = FONT;
+// --- Filtered ---------------------------------------------------------------
 
-  const heads = ["Material", ...BUCKETS, "Total", "Scenario 1 (Worst)", "Scenario 2 (Medium)", "Scenario 3 (Best)"];
-  const header = ws.getRow(4);
-  heads.forEach((h, i) => {
-    const cell = header.getCell(i + 1);
-    cell.value = h;
+const FILTERED: Layout = {
+  headers: FILTERED_HEADERS,
+  widths: { A: 7.66, B: 14.89, C: 8.89, D: 18.89, E: 12.89, F: 8.89, G: 8.89, H: 8.89, I: 10, J: 12.11, K: 15.66, L: 15.66, M: 15.66, N: 15.66, O: 15.66, P: 14.78, Q: 2.55, R: 12.89, S: 13.33, T: 13.66, U: 2.55, V: 8.33, W: 8.89, X: 12.11, Y: 15.44 },
+  headerAlign: {
+    L: { horizontal: "center" }, M: { horizontal: "center" }, N: { horizontal: "center" }, O: { horizontal: "center" },
+    W: { horizontal: "right", vertical: "middle" }, X: { horizontal: "right", vertical: "middle" },
+  },
+  headerFill: { L: BUCKET_FILL.Standalone, M: BUCKET_FILL.Cash, N: BUCKET_FILL["MV1.1"], O: BUCKET_FILL.Facility, P: STATUS_FILL, Q: SEPARATOR, R: SCENARIO_FILLS[0], S: SCENARIO_FILLS[1], T: SCENARIO_FILLS[2], U: SEPARATOR },
+  headerFont: { R: BOLD, S: BOLD, T: BOLD },
+  formats: { J: DATE_FMT, K: ACCOUNTING_FMT, L: ACCOUNTING_FMT, M: ACCOUNTING_FMT, N: ACCOUNTING_FMT, O: ACCOUNTING_FMT, X: DATE_FMT },
+  right: ["D", "W"],
+  freeze: { xSplit: 11, topLeftCell: "L3" },
+  filterTo: 25,
+};
+/** Payment column → its letter on Filtered (K is Amount Remaining). */
+const FILTERED_COL: Record<Bucket, string> = { Standalone: "L", Cash: "M", "MV1.1": "N", Facility: "O" };
+
+function writeFiltered(wb: ExcelJS.Workbook, rows: ScenarioRow[]) {
+  const { ws, last } = sheet(wb, "Filtered", FILTERED, rows.length);
+  total(ws, "K", last, sum(rows, rowTotal), ACCOUNTING_FMT, "right");
+  for (const b of OUT_BUCKETS) total(ws, FILTERED_COL[b], last, sum(rows, (r) => r.amounts[b] ?? 0), ACCOUNTING_FMT, "right");
+  (["R", "S", "T"] as const).forEach((c, i) => {
+    const cell = ws.getCell(`${c}1`);
+    cell.value = SCENARIO_TITLES[i];
     cell.font = BOLD;
-    cell.alignment = { horizontal: i ? "center" : "left", vertical: "middle", wrapText: true };
-    cell.fill = i >= 6 ? SCENARIO_FILLS[i - 6] : PINK;
-  });
-  header.height = 30;
-  ws.getColumn(1).width = 26;
-  for (let c = 2; c <= heads.length; c++) ws.getColumn(c).width = 17;
-
-  // One line per Material (Excel's SUMIFS ignores case, so group the same way), biggest first.
-  const groups = new Map<string, { label: string; rows: ScenarioRow[] }>();
-  for (const r of res.rows) {
-    const key = r.material.toLowerCase();
-    const g = groups.get(key) ?? { label: r.material, rows: [] };
-    g.rows.push(r);
-    groups.set(key, g);
-  }
-  const lines = [...groups.values()].map((g) => ({ ...g, total: r2(g.rows.reduce((s, r) => s + rowTotal(r), 0)) })).sort((a, b) => b.total - a.total);
-
-  let n = 5;
-  for (const g of lines) {
-    const row = ws.getRow(n);
-    row.getCell(1).value = g.label || "(blank)";
-    const crit = criteria(g.label);
-    BUCKETS.forEach((b, i) => {
-      const c = BUCKET_COL[b];
-      row.getCell(2 + i).value = { formula: `SUMIFS(${range(c)},${range("E")},${crit})`, result: r2(g.rows.reduce((s, r) => s + (r.amounts[b] ?? 0), 0)) };
-    });
-    row.getCell(6).value = { formula: `SUM(B${n}:E${n})`, result: g.total };
-    (["P", "Q", "R"] as const).forEach((c, i) => {
-      const fn = [worst, medium, best][i];
-      row.getCell(7 + i).value = { formula: `SUMIFS(${range(c)},${range("E")},${crit})`, result: r2(g.rows.reduce((s, r) => s + fn(r), 0)) };
-    });
-    n++;
-  }
-  const total = ws.getRow(n);
-  total.getCell(1).value = "Grand Total";
-  const sumOf = (pick: (r: ScenarioRow) => number) => r2(res.rows.reduce((s, r) => s + pick(r), 0));
-  const picks: Array<(r: ScenarioRow) => number> = [...BUCKETS.map((b) => (r: ScenarioRow) => r.amounts[b] ?? 0), rowTotal, worst, medium, best];
-  picks.forEach((pick, i) => {
-    const c = String.fromCharCode(66 + i); // B…I
-    total.getCell(2 + i).value = { formula: `SUM(${c}5:${c}${Math.max(n - 1, 5)})`, result: sumOf(pick) };
+    cell.alignment = { horizontal: "left" };
+    cell.fill = SCENARIO_FILLS[i];
   });
 
-  for (let r = 5; r <= n; r++) {
-    const row = ws.getRow(r);
-    for (let c = 1; c <= heads.length; c++) {
-      const cell = row.getCell(c);
-      cell.font = r === n ? BOLD : FONT;
-      if (c > 1) cell.numFmt = AMOUNT_FMT;
-      if (c >= 7) cell.fill = SCENARIO_FILLS[c - 7];
-      if (r === n) cell.border = { top: { style: "thin" } };
-    }
-  }
+  rows.forEach((r, i) => {
+    const n = FIRST + i;
+    const amount = rowTotal(r);
+    const used = OUT_BUCKETS.filter((b) => r.amounts[b] !== undefined);
+    // One payment column: it shows Amount Remaining (=K), the others 0 — like the report.
+    const bucketCell = (b: Bucket): ExcelJS.CellValue =>
+      used.length === 1 ? (b === used[0] ? { formula: `K${n}`, result: amount } : 0) : (r.amounts[b] ?? 0);
+    const name = nameOrNull(r);
+    const scenario = (s: 1 | 2 | 3, formula: string): ExcelJS.CellValue => ({ formula, result: name && paidIn(r, s) ? name : "" });
+    put(
+      ws,
+      n,
+      FILTERED,
+      [
+        plain(r.org),
+        r.project || null,
+        r.vendor ? asNumber(r.vendor) : null,
+        name,
+        r.material || null,
+        r.type || null,
+        plain(r.invoice),
+        plain(r.po),
+        plain(r.term),
+        isoToDate(r.due),
+        amount,
+        bucketCell("Standalone"),
+        bucketCell("Cash"),
+        bucketCell("MV1.1"),
+        bucketCell("Facility"),
+        r.status || null,
+        null,
+        scenario(1, `IF(OR(D${n}="",P${n}="UNDER_SIGNATURE",N${n}<>0),"",D${n})`),
+        scenario(2, `IF(OR(D${n}="",P${n}="UNDER_SIGNATURE"),"",D${n})`),
+        scenario(3, `IF(D${n}="","",D${n})`),
+        null,
+        r.payment,
+        plain(r.description),
+        plain(r.statusDate),
+        asNumber(r.docSeq),
+      ],
+      { Q: SEPARATOR, R: SCENARIO_FILLS[0], S: SCENARIO_FILLS[1], T: SCENARIO_FILLS[2], U: SEPARATOR, V: BUCKET_FILL[r.payment] },
+    );
+  });
+}
 
-  // What the scenarios mean.
-  const notes = [
-    "Scenario 1 (Worst): Under_Signature & MV1.1 will not be paid",
-    "Scenario 2 (Medium): Under_Signature will not be paid & MV1.1 will be paid",
-    "Scenario 3 (Best): Under_Signature & MV1.1 will be paid",
-  ];
-  notes.forEach((t, i) => {
-    const cell = ws.getCell(`A${n + 2 + i}`);
-    cell.value = t;
-    cell.font = { ...FONT, italic: true };
+// --- PDC --------------------------------------------------------------------
+
+const PDC: Layout = {
+  headers: PDC_HEADERS,
+  widths: { K: 12.22, L: 13.66, N: 13.33, O: 14.22, P: 12.22, S: 8.89 },
+  headerAlign: { M: { horizontal: "left" }, N: { horizontal: "left" }, O: { horizontal: "left" }, P: { horizontal: "left" }, S: { horizontal: "left", vertical: "middle" } },
+  headerFill: { M: BUCKET_FILL.Standalone, N: BUCKET_FILL.Cash, O: BUCKET_FILL["MV1.1"], P: BUCKET_FILL.Facility },
+  formats: { K: DATE_FMT, L: AMOUNT_FMT, M: AMOUNT_FMT, N: AMOUNT_FMT, O: AMOUNT_FMT, P: AMOUNT_FMT, T: DATE_FMT },
+  right: ["E"],
+  filterTo: 17,
+};
+
+function writePdc(wb: ExcelJS.Workbook, res: ScenarioResult) {
+  const rows = res.pdc;
+  const { ws, last } = sheet(wb, pdcSheetName(res.cutoff), PDC, rows.length);
+  total(ws, "L", last, sum(rows, rowTotal), AMOUNT_FMT, "left");
+  rows.forEach((r, i) => {
+    put(
+      ws,
+      FIRST + i,
+      PDC,
+      [
+        plain(r.org),
+        r.project || null,
+        r.payment,
+        r.vendor ? asNumber(r.vendor) : null,
+        nameOrNull(r),
+        r.material || null,
+        r.type || null,
+        plain(r.invoice),
+        plain(r.po),
+        plain(r.term),
+        isoToDate(r.due),
+        rowTotal(r),
+        ...OUT_BUCKETS.map((b) => r.amounts[b] ?? null),
+        r.status || null,
+        null,
+        plain(r.description),
+        plain(r.statusDate),
+        asNumber(r.docSeq),
+      ],
+      { C: BUCKET_FILL[r.payment] },
+    );
+  });
+}
+
+// --- In_Safe ----------------------------------------------------------------
+
+const IN_SAFE: Layout = {
+  headers: IN_SAFE_HEADERS,
+  widths: { M: 12.66, N: 12.89, O: 12.44, P: 15.78, S: 13.22, U: 12.22, V: 12.11, Z: 12.33, AA: 10.33 },
+  formats: { M: DATE_FMT, N: AMOUNT_FMT, O: AMOUNT_FMT, P: AMOUNT_FMT, S: DATE_FMT, V: DATE_FMT, Z: DATE_FMT },
+  right: ["E", "Q"],
+  freeze: { xSplit: 6, topLeftCell: "G3" },
+  filterTo: 27,
+};
+
+function writeInSafe(wb: ExcelJS.Workbook, rows: ScenarioRow[]) {
+  const { ws, last } = sheet(wb, "In_Safe", IN_SAFE, rows.length);
+  const invoiceAmount = (r: ScenarioRow) => {
+    const v = amountOf(r.safe.amount);
+    return typeof v === "number" ? v : rowTotal(r);
+  };
+  total(ws, "N", last, sum(rows, invoiceAmount), AMOUNT_FMT, "left");
+  total(ws, "P", last, sum(rows, rowTotal), AMOUNT_FMT, "left");
+  rows.forEach((r, i) => {
+    const s = r.safe;
+    put(
+      ws,
+      FIRST + i,
+      IN_SAFE,
+      [
+        plain(r.org),
+        r.project || null,
+        r.payment,
+        r.vendor ? asNumber(r.vendor) : null,
+        nameOrNull(r),
+        r.material || null,
+        r.type || null,
+        plain(s.siteCode),
+        plain(r.invoice),
+        plain(s.lastApproval),
+        plain(r.po),
+        plain(r.term),
+        isoToDate(r.due),
+        invoiceAmount(r),
+        amountOf(s.applied) ?? 0,
+        rowTotal(r),
+        plain(r.description),
+        r.status,
+        plain(r.statusDate),
+        plain(s.receivingDate),
+        asNumber(s.checkDocSeq),
+        plain(s.checkDate),
+        amountOf(s.checkAmount),
+        plain(s.lookup),
+        plain(s.userName),
+        plain(s.glDate),
+        asNumber(r.docSeq),
+      ],
+      { C: BUCKET_FILL[r.payment] },
+    );
   });
 }
 
@@ -298,8 +384,9 @@ export async function generateScenarios(
   const Excel = await loadExcel();
   const wb = new Excel.Workbook();
   wb.calcProperties = { fullCalcOnLoad: true };
-  const { ws, last } = writeDues(wb, result);
-  writeSummary(wb, result, ws.name, last);
+  writeFiltered(wb, result.rows);
+  writePdc(wb, result);
+  writeInSafe(wb, result.inSafe);
   wb.views = [{ x: 0, y: 0, width: 20000, height: 12000, firstSheet: 0, activeTab: 0, visibility: "visible" }];
   const buf = await wb.xlsx.writeBuffer();
   return { result, blob: new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }) };
