@@ -21,7 +21,7 @@ Built for back-filling a year of notebook entries quickly, then for day-to-day l
 | **Review** | Each saved case shows as an editable card. Tap a field to fix it by keyboard, or tap its mic to re-dictate just that field. The original audio is kept so you can replay it. |
 | **Reports** | One table of all cases with search, sorting and filters (vendor, date range, status, keyword). Summary tiles, cases per month and per vendor, and average resolution time. |
 | **Accounts** | Sign in with just a **name and a password**. Everyone works on the **same shared data**; there are no roles or approvals. |
-| **Dues** | Upload the ERP sheet «DM AP Order To Pay» and download the **Supplier Invoices Analysis** and **Status Report**; a second tab builds the **Payment Scenarios** (Worst / Medium / Best) from any of the team's files. |
+| **Dues** | Upload the ERP sheet «DM AP Order To Pay» and download the **Supplier Invoices Analysis** and **Status Report**; a second tab builds the **Payment Scenarios** (Worst / Medium / Best) from any of the team's files; a third turns the ERP **Subcontractors Dues** export into the team's Analysis sheet. |
 | **Manager report** | This week / this month / last month / custom range. Shows totals plus a table grouped by vendor. **Export to Excel** (grouped by vendor, with a Vendor column). |
 | **Export** | **Excel** in the SRM_Issues_Log format (`Case | Task By | Start Date | End Date | Comments`, `DD-MMM-YYYY`, Arial 10, optional **Vendor** column), plus **CSV**. |
 | **Experience** | Greeting with her name, today's count, and a «دفتر 2025» notebook ring (one dot per month), day streak and next milestone. The mic's aura follows her voice level, the chip for a recognised command flashes, and on save a check draws itself with a sparkle burst while the case drops into the session list. Milestones get a petal burst. Swipe a history row to close it today or delete it (with Undo). The phone vibrates on save and on field changes. Everything respects "reduce motion". |
@@ -265,6 +265,23 @@ These are formulas: changing a Check Status or moving an amount to MV1.1 in Exce
 - The team's own Dues report reproduces itself: 0 differences on Filtered (1,614 rows), PDC (9) and In_Safe (54), with the same Amount Remaining total.
 - The ERP export and its Analysis give identical rows.
 - After LibreOffice recalculates them, every formula matches its stored value.
+
+### Dues › Subcontractors
+
+The third tab of **المستحقات** (**مستحقات المقاولين**, `/dues/subcontractors`) takes the ERP export **Subcontractors_Dues_Dmc__Curve_Till_<DD-MM-YYYY>** and gives back **Subcontractors_Dues_Dmc__Curve_Analysis_<DD_MM_YYYY>** with the edits the team used to make by hand:
+
+- **Company Name** shortened to `DMC` / `Curve`.
+- A **Payment** column after Project Name (Cash, Facility, …), from the learned project list. Projects not on the list get Cash and are listed with one-tap buttons to place them.
+- **Vat** and **VAt Flag** removed.
+- A **Due Date** column after Posting Date: `=M{row}+60`.
+- Empty **Check Amount** and **Invoice paid amount** become 0.
+- Rows sorted by Posting Date (ties keep the ERP's order).
+- The invoices highlighted in the last Analysis are highlighted again, on the same cells, in the same colour.
+- The team's layout: headers in row 2, `SUBTOTAL` of Amount To Pay in T1, frozen panes at K3, AutoFilter, accounting and `d-mmm-yy` formats, column widths.
+
+**Learning:** upload the last hand-made Analysis once (**«ارفع شيت Analysis»**). The project → Payment list and the highlighted invoices are shared through Firestore (`srmVoiceLog/shared/settings/subcontractorDues`), never stored in the code. Payments can be changed per project on the page; the sheet is rebuilt by itself.
+
+**Checked against the real files:** the ERP export, after learning from the team's Analysis, gives the same Analysis cell for cell (values and highlights) across all rows.
 
 ### Settings
 
